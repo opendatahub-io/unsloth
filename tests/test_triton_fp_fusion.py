@@ -14,6 +14,8 @@ import sys
 import pytest
 
 KERNELS = pathlib.Path(__file__).resolve().parents[1] / "unsloth" / "kernels"
+# Optimizers launch Triton too; their stochastic rounding kernels state False on purpose.
+OPTIMIZERS = KERNELS.parent / "optimizers"
 
 # Subscript calls that are not launches, or forward options already carrying enable_fp_fusion.
 _NOT_LAUNCHES = {
@@ -22,27 +24,39 @@ _NOT_LAUNCHES = {
         "compiled",
         "call",
     },  # a CompiledKernel built by warmup(enable_fp_fusion=True)
+    "adam8bit_blockwise.py": {
+        "compiled"
+    },  # a CompiledKernel built by warmup(enable_fp_fusion=True)
     "utils.py": {"plan"},
     "nf4.py": {"kernel"},
     "triton_launch.py": {"kernel"},
     "layernorm.py": {"kernel"},
     "rms_layernorm.py": {"wrap(kernel)"},
+    "large_head_attention.py": {"kernel", "kernel.fn"},
 }
 # Launch helpers forwarding options to the excluded sites above: each call is checked instead.
-_LAUNCH_HELPERS = {"layernorm.py": "_launch", "rms_layernorm.py": "_launch"}
+_LAUNCH_HELPERS = {
+    "layernorm.py": "_launch",
+    "rms_layernorm.py": "_launch",
+    "large_head_attention.py": "_launch",
+}
 
 
 def _launch_sites():
-    for path in sorted(KERNELS.rglob("*.py")):
-        rel = path.relative_to(KERNELS)
-        if rel.parts[0] == "moe" and rel.parts[1] in ("tests", "benchmark"):
+    for path in sorted(KERNELS.rglob("*.py")) + sorted(OPTIMIZERS.rglob("*.py")):
+        rel = path.relative_to(KERNELS.parent)
+        if rel.parts[:2] == ("kernels", "moe") and rel.parts[2] in ("tests", "benchmark"):
             continue
-        src = path.read_text()
+        src = path.read_text(encoding = "utf-8")
         if "triton" not in src:
             continue
         for node in ast.walk(ast.parse(src)):
             helper = _LAUNCH_HELPERS.get(path.name)
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == helper:
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == helper
+            ):
                 yield f"{rel}:{node.lineno}:{helper}", node
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Subscript):
                 name = ast.get_source_segment(src, node.func.value)
@@ -61,11 +75,11 @@ def test_every_launch_requests_fp_fusion():
 
 
 def test_nf4_options_and_warmup_carry_fp_fusion():
-    nf4 = (KERNELS / "nf4.py").read_text()
+    nf4 = (KERNELS / "nf4.py").read_text(encoding = "utf-8")
     assert '"enable_fp_fusion": bool(fp_fusion)' in nf4
-    gemv = (KERNELS / "nf4_gemv.py").read_text()
+    gemv = (KERNELS / "nf4_gemv.py").read_text(encoding = "utf-8")
     assert gemv.count("enable_fp_fusion = True") == 2
-    int4 = ast.parse((KERNELS / "int4_packed.py").read_text())
+    int4 = ast.parse((KERNELS / "int4_packed.py").read_text(encoding = "utf-8"))
     warmups = [
         node
         for node in ast.walk(int4)
@@ -259,7 +273,6 @@ def test_compiled_kernels_keep_fp_fusion(tmp_path, default):
     expected = {
         "rms_layernorm._rms_layernorm_forward",
         "rms_layernorm._rms_layernorm_backward",
-        "rope_embedding._rope_embedding",
         "rope_embedding._rope_embedding_QK",
         "cross_entropy_loss._cross_entropy_forward",
         "cross_entropy_loss._chunked_cross_entropy_forward",
@@ -289,7 +302,7 @@ def test_compiled_kernels_keep_fp_fusion(tmp_path, default):
     if not result["hip"]:
         # Contraction really happened: fma.rn in PTX.
         for name in (
-            "rope_embedding._rope_embedding",
+            "rope_embedding._rope_embedding_QK",
             "geglu._exact_forward_kernel",
             "swiglu._DWf_DW_dfg_kernel",
         ):

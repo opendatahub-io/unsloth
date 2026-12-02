@@ -22,7 +22,6 @@ export {
   getTrainingMethodLabel,
   isRawTextDatasetFormat,
   isTrainingLoraVariantSupportedOnDevice,
-  isTrainingMethodSupportedOnDevice,
   isTrainingModelTypeSupportedOnDevice,
   parseBackendTrainingMethod,
 } from "./lib/training-methods";
@@ -40,12 +39,19 @@ export { drafterEligible } from "./lib/drafter-config";
 export { HfDatasetSubsetSplitSelectors } from "./components/hf-dataset-subset-split-selectors";
 export { useDatasetPreviewDialogStore } from "./stores/dataset-preview-dialog-store";
 export {
+  type DatasetImportOptions,
   DatasetFormatError,
   aiAssistMapping,
   checkDatasetFormat,
   uploadNativeTrainingDataset,
   uploadTrainingDataset,
 } from "./api/datasets-api";
+export {
+  type PreviewToken,
+  type TokenPreviewResponse,
+  type TokenPreviewSample,
+  fetchTokenPreview,
+} from "./api/token-preview-api";
 export { clearDeletedDataset } from "./stores/training-config-store";
 export type { CheckFormatResponse } from "./types/datasets";
 export type {
@@ -86,7 +92,7 @@ export {
   emitTrainingRunDeleted,
   emitTrainingRunsChanged,
 } from "./events";
-export { parseYamlConfig, serializeConfigToYaml } from "./lib/yaml-config";
+// lib/yaml-config is imported directly: re-exporting it here would make js-yaml eager.
 export {
   type StartValidationResult,
   validateTrainingConfig,
