@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Speculative-decoding drafter trained after the fine-tune.
-
-Models with a native MTP head retrain it (llama.cpp `draft-mtp`, vLLM `method="mtp"`); models without one get
-an EAGLE-3 drafter in the speculators layout (llama.cpp `draft-eagle3`, vLLM `method="eagle3"`). A fresh MTP
-head on an architecture without an MTP graph would run in neither engine, so it is never offered.
-"""
+"""Speculative drafter after fine-tune: retrain native MTP, else EAGLE-3; never a fresh MTP head."""
 
 from __future__ import annotations
 
@@ -121,8 +116,7 @@ def _find_mtp_source(
     config,
     repo_id: Optional[str] = None,
 ) -> Optional[str]:
-    """`repo_id` is the model id when `source` is a pinned snapshot path, whose name has lost the
-    quantized suffix the original-repo fallback strips."""
+    """repo_id is the model id for a pinned snapshot path; its name lost the quantized suffix."""
     from unsloth_zoo.speculative.mtp import find_mtp_tensor_names
 
     candidates = _mtp_source_candidates(source)
@@ -191,9 +185,8 @@ _PROBE_LOCKS_GUARD = threading.Lock()
 
 
 def drafter_capability(model_name: str, hf_token = None) -> dict:
-    """The capability, probed in a child process: importing unsloth_zoo in the API server races its
-    background torch warm-up (import deadlock in torch._dynamo) and patches the server process.
-    One probe per key at a time (later callers wait for its cached answer), at most two at once."""
+    """Probed in a child (importing unsloth_zoo in the server races torch warm-up); one probe per
+    key at a time, at most two at once; later callers wait for the cached answer."""
     # Keyed on the token itself: one caller's private-model answer is never served to another.
     token_key = hashlib.sha256(hf_token.encode()).hexdigest() if hf_token else hf_token
     key = (model_name, token_key)
@@ -212,6 +205,7 @@ def _probe_capability(model_name: str, hf_token, key) -> dict:
     import sys
 
     from hub.utils.hf_tokens import apply_token_to_child_env
+    from utils.child_stdio import utf8_child_env
 
     env = dict(os.environ)
     env[_TOKEN_ENV] = "0" if hf_token is False else (hf_token or "")
@@ -222,9 +216,12 @@ def _probe_capability(model_name: str, hf_token, key) -> dict:
         proc = subprocess.run(
             [sys.executable, "-c", _PROBE.format(env = _TOKEN_ENV), model_name],
             cwd = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
-            env = env,
+            # Decoded as UTF-8 below, so the child has to write it on every locale.
+            env = utf8_child_env(env),
             capture_output = True,
             text = True,
+            encoding = "utf-8",
+            errors = "replace",
             timeout = 300,
         )
         for line in proc.stdout.splitlines():
@@ -332,10 +329,16 @@ def _row_examples(row: dict, max_len: int) -> list[tuple[list[int], list[int]]]:
         labels = [t if m else -100 for t, m in zip(ids, row["assistant_masks"])]
     else:
         labels = list(ids)
-    # Packed rows restart position_ids at every example; split there so no draft crosses a boundary.
-    positions = row.get("position_ids")
+    # Split packed rows so no draft crosses an example: TRL's packed dataset records `seq_lengths`
+    # (its collator builds position_ids later); older layouts restart `position_ids` at 0.
     cuts = [0]
-    if positions is not None:
+    lengths = row.get("seq_lengths")
+    positions = row.get("position_ids")
+    if lengths is not None and len(lengths) and sum(int(n) for n in lengths) == len(ids):
+        for n in lengths:
+            cuts.append(cuts[-1] + int(n))
+        cuts.pop()
+    elif positions is not None:
         cuts = [i for i, p in enumerate(positions) if p == 0] or [0]
     cuts.append(len(ids))
     out = []
@@ -412,8 +415,7 @@ def _marker_end(ids: list[int], marker: list[int]) -> Optional[int]:
 
 
 def _prompt_end(ids: list[int], labels: list[int], markers) -> Optional[int]:
-    """Where the answer starts: the first trained label, or (rows trained on the whole sequence) after
-    the last response marker found."""
+    """Answer start: the first trained label, else after the last response marker."""
     first = next((i for i, t in enumerate(labels) if t != -100), None)
     if first:
         return first
